@@ -1,0 +1,1 @@
+/home/takenoyama/rl_ws/RL_2026AIchallene/rl_f110/lib/python3.10/site-packages/pkg_resources/tests/data/my-test-package-source/setup.py

@@ -1,0 +1,13 @@
+[1.597s] Invoking command in '/home/takenoyama/rl_ws/RL/build/my-test-package': PYTHONPATH=/home/takenoyama/rl_ws/RL/build/my-test-package/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/takenoyama/rl_ws/RL/install/my-test-package/lib/python3.10/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/takenoyama/rl_ws/RL/build/my-test-package/build --no-deps
+[2.216s] running develop
+[2.514s] running egg_info
+[2.514s] writing my_test_package.egg-info/PKG-INFO
+[2.515s] writing dependency_links to my_test_package.egg-info/dependency_links.txt
+[2.515s] writing top-level names to my_test_package.egg-info/top_level.txt
+[2.516s] reading manifest file 'my_test_package.egg-info/SOURCES.txt'
+[2.518s] writing manifest file 'my_test_package.egg-info/SOURCES.txt'
+[2.574s] running build_ext
+[2.575s] Creating /home/takenoyama/rl_ws/RL/install/my-test-package/lib/python3.10/site-packages/my-test-package.egg-link (link to .)
+[2.576s] 
+[2.576s] Installed /home/takenoyama/rl_ws/RL/build/my-test-package
+[2.607s] Invoked command in '/home/takenoyama/rl_ws/RL/build/my-test-package' returned '0': PYTHONPATH=/home/takenoyama/rl_ws/RL/build/my-test-package/prefix_override:/usr/lib/python3/dist-packages/colcon_core/task/python/colcon_distutils_commands:/home/takenoyama/rl_ws/RL/install/my-test-package/lib/python3.10/site-packages:${PYTHONPATH} /usr/bin/python3 -W ignore:setup.py install is deprecated -W ignore:easy_install command is deprecated setup.py develop --editable --build-directory /home/takenoyama/rl_ws/RL/build/my-test-package/build --no-deps
