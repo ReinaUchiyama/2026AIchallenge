@@ -27,10 +27,11 @@ def main():
         device="cuda",
         tensorboard_log="./logs/",
         learning_rate=3e-4,
-        buffer_size=200000,
+        buffer_size=100000,
         learning_starts=5000,  # 最初の5000歩はランダム行動でバッファを貯める（重要）
         batch_size=256,        # 1024から256に落として安定化
     )
+
 
     # 4. チェックポイント保存の設定
     checkpoint_callback = CheckpointCallback(
@@ -43,10 +44,10 @@ def main():
     RacingEnv(),
     best_model_save_path="./best_model/",
     log_path="./eval_logs/",
-    eval_freq=10000,
+    eval_freq=100000,
     deterministic=True,
     render=False,
-    n_eval_episodes=20,
+    n_eval_episodes=5,
 )
 
     print("学習を開始します。ログフォルダを確認し、古いデータがある場合は削除してください。")

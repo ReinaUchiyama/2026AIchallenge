@@ -1,7 +1,8 @@
 import gym
 from gym import spaces
 import numpy as np
-import matplotlib.pyplot as plt
+from stable_baselines3.common.vec_env import DummyVecEnv
+from stable_baselines3.common.vec_env import VecNormalize
 
 
 class RacingEnv(gym.Env):
@@ -25,6 +26,9 @@ class RacingEnv(gym.Env):
             43116.542553572915
         ])
 
+        waypoints = raw_data[:, 1:3]
+        curvature = np.abs(raw_data[:, 4])
+
         # csvのx,y座標
         waypoints = raw_data[:, 1:3]
 
@@ -35,6 +39,8 @@ class RacingEnv(gym.Env):
         # waypoints[:, 1] *= -1
 
         self.waypoints = waypoints.astype(np.float32)
+        self.curvature = curvature.astype(np.float32)
+
 
         #print(
         #    f"Waypoint range:"
@@ -46,7 +52,7 @@ class RacingEnv(gym.Env):
         # =========================
         # environment
         # =========================
-        self.max_steps = 10000
+        self.max_steps = 15000
 
         self.env = gym.make(
             "f110_gym:f110-v0",
@@ -58,13 +64,13 @@ class RacingEnv(gym.Env):
         self.observation_space = spaces.Box(
             low=-np.inf,
             high=np.inf,
-            shape=(10,),
+            shape=(5,),
             dtype=np.float32
         )
 
         self.action_space = spaces.Box(
-            low=np.array([-1.0, -1.0], dtype=np.float32),
-            high=np.array([ 1.0,  1.0], dtype=np.float32),
+            low=np.array([0.35], dtype=np.float32),
+            high=np.array([4.0], dtype=np.float32),
             dtype=np.float32
         )
     def reset(self, seed=None, options=None):
@@ -75,22 +81,35 @@ class RacingEnv(gym.Env):
         self.prev_x, self.prev_y = None, None
         self.prev_steering = 0.0
 
+        self.gamma_filtered = 0.0
+
         # 進捗系の初期化
         self.prev_progress = 0.0
         self.prev_progress_old = 0.0
         self.prev_progress_dist = 0.0
 
-        self.prev_center_error = 0.0
-        self.prev_heading_error = 0.0
-
         # 初期姿勢（waypointの進行方向）
         dx = self.waypoints[1, 0] - self.waypoints[0, 0]
         dy = self.waypoints[1, 1] - self.waypoints[0, 1]
         start_yaw = np.arctan2(dy, dx)
+
+        self.prev_lookahead = 1.5
         #print(start_yaw)
 
-        start_x = self.waypoints[0, 0]
-        start_y = self.waypoints[0, 1]
+
+        start_idx = np.random.randint(0, len(self.waypoints)//10)
+        start_x = self.waypoints[start_idx, 0]
+        start_y = self.waypoints[start_idx, 1]
+
+
+        self.x = start_x
+        self.y = start_y
+        self.prev_yaw = start_yaw
+        self.yaw = start_yaw
+
+        self.stall_count = 0
+
+        self.prev_speed = 0.0
 
         obs, _, _, _ = self.env.reset(
             np.array([[start_x, start_y, start_yaw]])
@@ -108,16 +127,11 @@ class RacingEnv(gym.Env):
 
         # 観測（初期値）
         obs_vector = np.array([
-            0.0,  # center_error
-            0.0,  # heading_error
-            0.0,  # speed
-            0.0,  # steering
-            0.0,  # curvature
+            0.0, 
             0.0,
             0.0,
             0.0,
             0.0,
-            0.0
         ], dtype=np.float32)
 
         #print("start_x =", start_x)
@@ -137,22 +151,71 @@ class RacingEnv(gym.Env):
         reward = 0.0
         done = False
 
+        nearest_idx = self.prev_idx
+        n = len(self.waypoints)
+
+        x = self.prev_x
+        y = self.prev_y
+        yaw = self.prev_yaw
+
+
         # =========================
         # 1. action処理
         # =========================
-        steering = np.clip(action[0], -1.0, 1.0)
-        steering = 0.4 * steering
+        raw_lookahead = float(action[0])
 
-        command_speed = np.clip(action[1], -1.0, 1.0)
-        command_speed = 0.5 + (command_speed + 1) * 0.5 * (8.333 - 0.5)
+        alpha = 0.2
 
-        action_array = np.array([[steering, command_speed]])
+        lookahead = (
+            (1.0 - alpha) * self.prev_lookahead
+            + alpha * raw_lookahead
+        )
+        #steering = 0.4 * steering
+        steering = self.pure_pursuit(
+            x,
+            y,
+            yaw,
+            lookahead,
+            self.prev_speed
+        )
+
+        curvature11 = self.curvature[
+            (nearest_idx + 10) % n
+        ]
+
+        curvature12 = self.curvature[
+            (nearest_idx + 20) % n
+        ]
+
+        curvature13 = self.curvature[
+            (nearest_idx + 30) % n
+        ]
+
+        max_curvature = max(
+            curvature11,
+            curvature12,
+            curvature13
+        )
+
+                
+        target_speed = min(
+            8.33,
+            np.sqrt(
+                5.5 /
+                (max_curvature + 1e-4)
+            )
+        )
+
+        action_array = np.array([
+            [steering, target_speed]
+        ])
 
         # =========================
         # 2. simulator step
         # =========================
         sim_obs, sim_reward, sim_done, sim_info = self.env.step(action_array)
-    
+        actual_speed = sim_obs['linear_vels_x'][0]
+        self.prev_speed = actual_speed
 
         actual_speed = sim_obs['linear_vels_x'][0]
         collision = sim_obs['collisions'][0]
@@ -165,28 +228,17 @@ class RacingEnv(gym.Env):
         # =========================
         # 3. waypoint tracking
         # =========================
-        nearest_idx = self.get_nearest_idx(x, y, self.prev_idx)
-        n = len(self.waypoints)
-
-        curr_wp = self.waypoints[nearest_idx]
-        prev_wp = self.waypoints[self.prev_idx]
-
-        step_dist = np.linalg.norm(curr_wp - prev_wp)
-
-        # 後退っぽい挙動を抑制（任意だが重要）
-        direction_check = np.dot(
-            curr_wp - prev_wp,
-            np.array([x - prev_wp[0], y - prev_wp[1]])
+        nearest_idx = self.get_nearest_idx(
+            x, y, self.prev_idx
         )
+        #target_speed = self.speed_profile[nearest_idx]
 
-        if direction_check < 0:
-            step_dist *= -1.0  # 後退扱い
+        step_progress = (
+            nearest_idx - self.prev_idx
+        ) % len(self.waypoints)
 
-        self.prev_progress_dist += step_dist
-        progress = self.prev_progress_dist
-
-        reward += 2.0 * step_dist
-
+        reward += 7.0 * step_progress
+  
         # =========================
         # 4. track geometry
         # =========================
@@ -199,22 +251,14 @@ class RacingEnv(gym.Env):
         track_yaw = np.arctan2(track_dir[1], track_dir[0])
         vehicle_yaw = sim_obs['poses_theta'][0]
 
-        heading_error = track_yaw - vehicle_yaw
-        heading_error = np.arctan2(np.sin(heading_error), np.cos(heading_error))
-        reward -= 6.0 * abs(heading_error)
-        #reward += 3.0 * np.cos(heading_error)
 
         # =========================
         # 5. cross track error
         # =========================
+        '''
         relative = np.array([x - curr_pos[0], y - curr_pos[1]])
         cross = track_dir[0] * relative[1] - track_dir[1] * relative[0]
         center_error = cross
-
-        heading_error_rate = heading_error - self.prev_heading_error
-        center_error_rate = center_error - self.prev_center_error
-        reward -= 5.0 * abs(center_error_rate)
-        reward -= 8.0 * abs(heading_error_rate)
 
 
 
@@ -228,36 +272,81 @@ class RacingEnv(gym.Env):
 
         reward -= 5.0 * yaw_rate**2
 
-        if abs(heading_error) > np.pi/2:
-            done = True
-            print("heading_error termination")
-            reward -= 200.0
 
         if abs(yaw_rate) > 4.0:
             done = True
             print("circling termination")
             reward -= 200.0
-
+        '''
         # =========================
         # 6. curvature
         # =========================
-        curvature11 = np.clip(self.calc_curvature(nearest_idx, 5), 0.0, 1.0)
-        curvature12 = np.clip(self.calc_curvature(nearest_idx, 10), 0.0, 1.0)
-        curvature13 = np.clip(self.calc_curvature(nearest_idx, 15), 0.0, 1.0)
+        curvature11 = self.curvature[
+            (nearest_idx + 3) % n
+        ]
+
+        curvature12 = self.curvature[
+            (nearest_idx + 8) % n
+        ]
+
+        curvature13 = self.curvature[
+            (nearest_idx + 15) % n
+        ]
+
+        max_curvature = max(
+            curvature11,
+            curvature12,
+            curvature13
+        )
+
+                
+        target_speed = min(
+            8.33,
+            np.sqrt(
+                5.5 /
+                (max_curvature + 1e-4)
+            )
+        )
+        #???
+        reward -= 2.0 * max_curvature
+
+        #理想のlookaheadを生成
+        ideal_lookahead = np.clip(
+            0.5
+            + 0.28 * actual_speed
+            - 3.5 * max_curvature,
+            0.35,
+            4.0
+        )
+
+        reward -= 1.0 * abs(
+            lookahead - ideal_lookahead
+        )
+        
+        reward -= 0.5 * abs(
+            lookahead - self.prev_lookahead
+        )
 
         # =========================
         # 7. speed reward
         # =========================
-        reward += 1.2 * actual_speed
+        v = actual_speed
+        reward += 0.5 * v + 0.8 * (v / 8.33) ** 2 * 10
+        
+        if actual_speed < 0.05:
+            self.stall_count += 1
+        else:
+            self.stall_count = 0
+
+
+        if self.stall_count > 100:
+            reward -= 100
+            done = True
 
         # =========================
         # 8. steering penalty
         # =========================
-        steer_change = steering - self.prev_steering
-        smooth_weight = np.exp(-10.0 * curvature13)
 
-        reward -= 5.0 * smooth_weight * abs(steer_change)
-        reward -= 0.1 * (steering ** 2)
 
         # =========================
         # 9. collision
@@ -270,21 +359,28 @@ class RacingEnv(gym.Env):
                 f"reward: {reward:.2f} | "
                 f"x: {x:.2f}, y: {y:.2f} | "
                 f"speed: {actual_speed:.2f} | "
-                f"progress: {progress:.4f}"
+                #f"progress: {progress:.4f}"
             )
             reward -= 300.0
             
 
+        reward = np.clip(
+            reward,
+            -20,
+            50
+        )
+
         # =========================
         # 10. state update
         # =========================
+
         self.prev_idx = nearest_idx
         self.prev_steering = steering
         self.prev_x = x
         self.prev_y = y
+        self.prev_lookahead = lookahead
         self.step_count += 1
-        self.prev_center_error = center_error
-        self.prev_heading_error = heading_error
+        self.prev_yaw = sim_obs['poses_theta'][0]
                 # =========================
         # 11. termination
         # =========================
@@ -301,7 +397,9 @@ class RacingEnv(gym.Env):
                 f"reward: {reward:.2f} | "
                 f"x: {x:.2f}, y: {y:.2f} | "
                 f"speed: {actual_speed:.2f} | "
-                f"progress: {progress:.4f}"
+                f"idx={nearest_idx} "
+                f"lookahead: {lookahead} | "
+                #f"progress: {progress:.4f}"
             )
 
         #if self.step_count % 100 == 0:
@@ -315,22 +413,17 @@ class RacingEnv(gym.Env):
         # 13. observation
         # =========================
         obs_vector = np.array([
-            center_error,
-            heading_error,
-            center_error_rate,
-            heading_error_rate,
             actual_speed,
-            steering,
-            curvature11,
-            curvature12 ,
-            curvature13 ,
-            yaw_rate
-         ], dtype=np.float32)
+            curvature11,#近距離曲率
+            curvature12,#中距離曲率
+            curvature13,#遠距離曲率
+            curvature12 - curvature11#曲率変化
+        ], dtype=np.float32)
 
         if done:
             print(
                 f"done | collision={collision} "
-                f"| center_error={center_error:.2f}"
+                #f"| center_error={center_error:.2f}"
             )
 
         info = {
@@ -338,27 +431,10 @@ class RacingEnv(gym.Env):
             "x": x,
             "y": y,
             "nearest_idx": nearest_idx,
-            "progress": progress
+            #"progress": progress
         }
 
         return obs_vector, reward, done, info
-
-    def calc_curvature(self, idx, lookahead):
-        n = len(self.waypoints)
-
-        p_prev = self.waypoints[(idx + lookahead - 1) % n]
-        p_curr = self.waypoints[(idx + lookahead) % n]
-        p_next = self.waypoints[(idx + lookahead + 1) % n]
-
-        v1 = p_curr - p_prev
-        v2 = p_next - p_curr
-
-        cos_angle = np.dot(v1, v2) / (
-            np.linalg.norm(v1) *
-            np.linalg.norm(v2) + 1e-6
-        )
-
-        return 1.0 - cos_angle 
 
     def get_nearest_idx(self, x, y, prev, search_radius=30):
         n = len(self.waypoints)
@@ -395,3 +471,114 @@ class RacingEnv(gym.Env):
         local_idx = np.argmin(dists)
 
         return indices[local_idx]
+            
+    def pure_pursuit(
+        self,
+        x,
+        y,
+        yaw,
+        lookahead,
+        actual_speed
+    ):
+
+        nearest = self.get_nearest_idx(
+            x,
+            y,
+            self.prev_idx
+        )
+
+        n = len(self.waypoints)
+
+        target_idx = nearest
+
+        # -------------------------
+        # Lookahead point search
+        # -------------------------
+        while True:
+
+            dx = self.waypoints[target_idx, 0] - x
+            dy = self.waypoints[target_idx, 1] - y
+
+            if np.hypot(dx, dy) >= lookahead:
+                break
+
+            target_idx = (target_idx + 1) % n
+
+        target_x = self.waypoints[target_idx, 0]
+        target_y = self.waypoints[target_idx, 1]
+
+        # -------------------------
+        # vehicle frame transform
+        # -------------------------
+        dx = target_x - x
+        dy = target_y - y
+
+        x_local = (
+            np.cos(yaw) * dx
+            + np.sin(yaw) * dy
+        )
+
+        y_local = (
+            -np.sin(yaw) * dx
+            + np.cos(yaw) * dy
+        )
+
+        # -------------------------
+        # Eq. (15)
+        # gamma = 2y'/Ld²
+        # -------------------------
+        gamma = (
+            2.0 * y_local
+            / (lookahead**2 + 1e-6)
+        )
+
+        # -------------------------
+        # Eq. (16)
+        # low-pass filter
+        # beta = 0.4
+        # -------------------------
+        beta = 0.4
+
+        self.gamma_filtered = (
+            (1.0 - beta)
+            * self.gamma_filtered
+            + beta * gamma
+        )
+
+        # -------------------------
+        # Eq. (17)
+        # -------------------------
+        wheelbase = 2.14
+
+        #速度依存にするか、gainはよく考える
+        #speed_gain = 1.0
+
+        v_min = 0.5
+        v_max = 8.33
+
+        g_max = 1.5
+        g_min = 0.5
+
+        m = (
+            g_min - g_max
+        ) / (
+            v_max - v_min
+        )
+        
+
+        b = g_max - m * v_min
+
+        speed_gain = np.clip(
+            m * actual_speed + b,
+            g_min,
+            g_max
+        )
+        
+
+        steering = np.arctan(
+            wheelbase
+            * speed_gain
+            * self.gamma_filtered
+        )
+
+        return steering
